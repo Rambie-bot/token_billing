@@ -1,0 +1,61 @@
+name: Daily spend alert
+
+on:
+  schedule:
+    # 17:47 МСК: стартуем заранее, скрипт сам ждёт ровно 18:00.
+    # 18:37 МСК: подстраховка, если GitHub пропустил первый запуск. Дублей не будет.
+    - cron: "47 14 * * *"
+    - cron: "37 15 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "status — прислать текущий расход в Slack; dry — только в лог"
+        type: choice
+        options: [status, dry]
+        default: status
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-spend-alert
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check daily spend
+        env:
+          OPENAI_ADMIN_KEY: ${{ secrets.DAILY_OPENAI_ADMIN_KEY }}
+          SLACK_WEBHOOK_URL: ${{ secrets.DAILY_SLACK_WEBHOOK_URL }}
+          MODE: ${{ github.event.inputs.mode || 'normal' }}
+        run: python3 daily_spend_alert.py
+
+      - name: Save state
+        run: |
+          if [ -f daily_state.json ] && [ -n "$(git status --porcelain daily_state.json)" ]; then
+            git config user.name "daily-spend-alert"
+            git config user.email "daily-spend-alert@users.noreply.github.com"
+            git add daily_state.json
+            git commit -m "daily spend check"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+
+      - name: Notify on failure
+        if: failure()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.DAILY_SLACK_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 -c "import json,os,urllib.request; urllib.request.urlopen(urllib.request.Request(os.environ['SLACK_WEBHOOK_URL'], data=json.dumps({'text': ':x: Проверка суточного расхода OpenAI упала, посмотрите лог: ' + os.environ['RUN_URL']}).encode(), headers={'Content-Type': 'application/json'}))"
