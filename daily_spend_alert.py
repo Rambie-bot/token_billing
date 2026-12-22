@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 """
-Суточный контроль расходов OpenAI по одному проекту + алерт в Slack.
+Дневной контроль расходов OpenAI по одному проекту + алерт в Slack.
 
-Каждый день в 18:00 МСК считает, сколько $ потрачено с прошлой проверки (18:00 → 18:00).
-Если больше порога (threshold_usd), шлёт сообщение в Slack. Если нет, молчит.
+Каждый день между 15:00 и 16:00 МСК смотрит, сколько $ проект потратил за сегодня.
+Если уже больше порога (threshold_usd), шлёт сообщение в Slack. Если нет, молчит.
 
-OpenAI отдаёт расходы только целыми днями по UTC (03:00 → 03:00 МСК), поэтому скрипт
-запоминает в daily_state.json, сколько было за текущий день на момент проверки:
-  сутки = всё с начала того дня по сейчас − то, что уже было учтено в прошлую проверку
-Если прошлой проверки нет (первый запуск) или она была давно, проверяются
-дни по UTC: берётся самый дорогой.
+«Сегодня» считается с 03:00 МСК: OpenAI отдаёт расходы целыми днями по UTC.
+За день уходит не больше одного алерта (дата последнего — в daily_state.json).
 
 Переменные окружения:
   OPENAI_ADMIN_KEY   — Admin-ключ (sk-admin-...) организации, где лежит проект
@@ -33,9 +30,6 @@ COSTS_URL = "https://api.openai.com/v1/organization/costs"
 CONFIG_FILE = Path(os.getenv("CONFIG_FILE", "daily_config.json"))
 STATE_FILE = Path(os.getenv("STATE_FILE", "daily_state.json"))
 MSK = timezone(timedelta(hours=3))
-CHECK_HOUR_MSK = 18
-MAX_WAIT = timedelta(minutes=30)    # запуск стартует чуть раньше и ждёт ровно 18:00
-MAX_WINDOW = timedelta(hours=30)    # прошлая проверка старше — считаем по дням UTC
 
 
 # ---------- HTTP ----------
@@ -66,58 +60,27 @@ def http_json(url, headers=None, payload=None, retries=3):
             raise
 
 
-def fetch_days(admin_key, project_id, start_day):
-    """{дата UTC: расход в $} с start_day по сейчас."""
-    start = datetime(start_day.year, start_day.month, start_day.day, tzinfo=timezone.utc)
-    days, page = {}, None
+def fetch_today(admin_key, project_id, now):
+    """Расход проекта в $ с начала текущего дня UTC (03:00 МСК) по сейчас."""
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    total, page = 0.0, None
     while True:
         params = [("start_time", int(start.timestamp())), ("bucket_width", "1d"),
-                  ("group_by", "project_id"), ("project_ids", project_id), ("limit", 180)]
+                  ("group_by", "project_id"), ("project_ids", project_id), ("limit", 7)]
         if page:
             params.append(("page", page))
         resp = http_json(COSTS_URL + "?" + urllib.parse.urlencode(params),
                          {"Authorization": f"Bearer {admin_key}"})
         for bucket in resp.get("data", []):
-            day = datetime.fromtimestamp(bucket["start_time"], timezone.utc).date()
             for res in bucket.get("results", []):
                 if res.get("project_id") == project_id:
-                    days[day] = days.get(day, 0.0) + float((res.get("amount") or {}).get("value") or 0)
+                    total += float((res.get("amount") or {}).get("value") or 0)
         page = resp.get("next_page") if resp.get("has_more") else None
         if not page:
-            return days
+            return total
 
 
-# ---------- Расчёт ----------
-
-def last_slot(now):
-    """Последние наступившие 18:00 МСК."""
-    slot = now.astimezone(MSK).replace(hour=CHECK_HOUR_MSK, minute=0, second=0, microsecond=0)
-    return slot if slot <= now else slot - timedelta(days=1)
-
-
-def msk(dt):
-    return dt.astimezone(MSK).strftime("%d.%m %H:%M")
-
-
-def spend_for_window(state, now, fetch):
-    """(расход $, описание периода, расход за текущий день UTC)."""
-    today = now.date()
-    last = datetime.fromisoformat(state["checked_at"]) if state else None
-
-    if last and now - last <= MAX_WINDOW:
-        days = fetch(last.date())
-        usd = sum(days.values()) - float(state["day_usd"])
-        return max(usd, 0.0), f"{msk(last)} – {msk(now)} МСК", days.get(today, 0.0)
-
-    first = min(last.date(), today - timedelta(days=1)) if last else today - timedelta(days=1)
-    days = fetch(first)
-    n = (today - first).days + 1
-    all_days = [first + timedelta(days=i) for i in range(n)]
-    top = max(all_days, key=lambda d: days.get(d, 0.0))
-    start = datetime(top.year, top.month, top.day, tzinfo=timezone.utc)
-    end = min(start + timedelta(days=1), now)
-    return days.get(top, 0.0), f"{msk(start)} – {msk(end)} МСК", days.get(today, 0.0)
-
+# ---------- Сообщение ----------
 
 def build_message(cfg, usd, period, alert):
     ids = cfg.get("slack_mention") or []
@@ -125,9 +88,9 @@ def build_message(cfg, usd, period, alert):
     limit = float(cfg["threshold_usd"])
     if alert:
         tags = " ".join(f"<@{u}>" for u in ids)
-        return (f"{tags} :rotating_light: *{cfg['name']}*: расход OpenAI за сутки *${usd:.2f}*, "
+        return (f"{tags} :rotating_light: *{cfg['name']}*: расход OpenAI за сегодня уже *${usd:.2f}*, "
                 f"порог ${limit:g}\nПериод: {period}").strip()
-    return (f":information_source: *{cfg['name']}*: расход OpenAI ${usd:.2f}, порог ${limit:g}\n"
+    return (f":information_source: *{cfg['name']}*: расход OpenAI за сегодня ${usd:.2f}, порог ${limit:g}\n"
             f"Период: {period}")
 
 
@@ -160,23 +123,18 @@ def main():
         sys.exit("Не задан SLACK_WEBHOOK_URL")
 
     now = datetime.now(timezone.utc)
-    if mode == "normal":
-        wait = last_slot(now) + timedelta(days=1) - now
-        if wait <= MAX_WAIT:
-            print(f"Жду 18:00 МСК: {int(wait.total_seconds())} с", flush=True)
-            time.sleep(wait.total_seconds() + 1)
-            now = datetime.now(timezone.utc)
-
+    today = now.date().isoformat()
+    tag = project_tag(cfg["project_id"])
     state = json.loads(STATE_FILE.read_text("utf-8")) if STATE_FILE.exists() else {}
-    if state and state.get("project") != project_tag(cfg["project_id"]):
-        state = {}  # проект сменили — начинаем заново
-    if mode == "normal" and state and datetime.fromisoformat(state["checked_at"]) >= last_slot(now):
-        print("Сегодняшняя проверка уже была, пропускаю")
+    if state.get("project") != tag:
+        state = {"project": tag}
+    if mode == "normal" and state.get("alerted_on") == today:
+        print("Сегодня алерт уже отправлен, пропускаю")
         return
 
-    usd, period, day_usd = spend_for_window(
-        state, now, lambda start: fetch_days(admin_key, cfg["project_id"], start))
+    usd = fetch_today(admin_key, cfg["project_id"], now)
     alert = usd > float(cfg["threshold_usd"])
+    period = f"{now:%d.%m}, 03:00 – {now.astimezone(MSK):%H:%M} МСК"
     text = build_message(cfg, usd, period, alert)
     print(text)
 
@@ -184,11 +142,10 @@ def main():
         http_json(webhook, payload={"text": text})
         print("Отправлено в Slack")
     if mode == "normal":
-        STATE_FILE.write_text(json.dumps({
-            "project": project_tag(cfg["project_id"]),
-            "checked_at": now.isoformat(timespec="seconds"),
-            "day_usd": round(day_usd, 6),
-        }, indent=2) + "\n", "utf-8")
+        state["checked_on"] = today
+        if alert:
+            state["alerted_on"] = today
+        STATE_FILE.write_text(json.dumps(state, indent=2) + "\n", "utf-8")
 
 
 if __name__ == "__main__":

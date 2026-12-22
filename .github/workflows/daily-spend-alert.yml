@@ -2,10 +2,10 @@ name: Daily spend alert
 
 on:
   schedule:
-    # 17:47 МСК: стартуем заранее, скрипт сам ждёт ровно 18:00.
-    # 18:37 МСК: подстраховка, если GitHub пропустил первый запуск. Дублей не будет.
-    - cron: "47 14 * * *"
-    - cron: "37 15 * * *"
+    # 15:17 и 15:47 МСК. Вторая проверка — подстраховка: GitHub иногда пропускает запуски.
+    # Алерт уходит не чаще одного раза в день.
+    - cron: "17 12 * * *"
+    - cron: "47 12 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -24,7 +24,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
