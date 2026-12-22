@@ -36,8 +36,8 @@ jobs:
 
       - name: Check daily spend
         env:
-          OPENAI_ADMIN_KEY: ${{ secrets.DAILY_OPENAI_ADMIN_KEY }}
-          SLACK_WEBHOOK_URL: ${{ secrets.DAILY_SLACK_WEBHOOK_URL }}
+          OPENAI_ADMIN_KEY: ${{ secrets.OPENAI_ADMIN_KEY }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_SUPPORT_WEBHOOK }}
           MODE: ${{ github.event.inputs.mode || 'normal' }}
         run: python3 daily_spend_alert.py
 
@@ -55,7 +55,7 @@ jobs:
       - name: Notify on failure
         if: failure()
         env:
-          SLACK_WEBHOOK_URL: ${{ secrets.DAILY_SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_SUPPORT_WEBHOOK }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 -c "import json,os,urllib.request; urllib.request.urlopen(urllib.request.Request(os.environ['SLACK_WEBHOOK_URL'], data=json.dumps({'text': ':x: Проверка суточного расхода OpenAI упала, посмотрите лог: ' + os.environ['RUN_URL']}).encode(), headers={'Content-Type': 'application/json'}))"
