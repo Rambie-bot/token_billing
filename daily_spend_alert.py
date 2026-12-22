@@ -13,10 +13,12 @@ OpenAI отдаёт расходы только целыми днями по UTC
 
 Переменные окружения:
   OPENAI_ADMIN_KEY   — Admin-ключ (sk-admin-...) организации, где лежит проект
+  OPENAI_PROJECT_ID  — номер проекта (proj_...)
   SLACK_WEBHOOK_URL  — Incoming Webhook нужного канала
   MODE               — normal (по умолчанию) | status (прислать цифры сейчас) | dry (только в лог)
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -131,21 +133,25 @@ def build_message(cfg, usd, period, alert):
 
 # ---------- Main ----------
 
-def load_config(mode):
+def load_config():
     cfg = json.loads(CONFIG_FILE.read_text("utf-8"))
-    pid = cfg.get("project_id", "")
-    if not pid.startswith("proj_") or "ВПИШИТЕ" in pid:
-        print("Впишите в daily_config.json настоящий project_id (proj_...)")
-        # по расписанию до настройки просто ничего не делаем, при ручном запуске — ошибка
-        sys.exit(0 if mode == "normal" else 1)
+    pid = (os.getenv("OPENAI_PROJECT_ID") or cfg.get("project_id") or "").strip()
+    if not pid.startswith("proj_"):
+        sys.exit("OPENAI_PROJECT_ID должен быть номером проекта вида proj_..., а не ключом sk-...")
+    cfg["project_id"] = pid
     return cfg
+
+
+def project_tag(pid):
+    """Метка проекта для daily_state.json: сам ID в репозиторий не пишем."""
+    return hashlib.sha256(pid.encode()).hexdigest()[:12]
 
 
 def main():
     mode = os.getenv("MODE") or "normal"
     if mode not in ("normal", "status", "dry"):
         sys.exit(f"Неизвестный MODE: {mode}")
-    cfg = load_config(mode)
+    cfg = load_config()
     admin_key = os.getenv("OPENAI_ADMIN_KEY")
     webhook = os.getenv("SLACK_WEBHOOK_URL")
     if not admin_key:
@@ -162,7 +168,7 @@ def main():
             now = datetime.now(timezone.utc)
 
     state = json.loads(STATE_FILE.read_text("utf-8")) if STATE_FILE.exists() else {}
-    if state and state.get("project_id") != cfg["project_id"]:
+    if state and state.get("project") != project_tag(cfg["project_id"]):
         state = {}  # проект сменили — начинаем заново
     if mode == "normal" and state and datetime.fromisoformat(state["checked_at"]) >= last_slot(now):
         print("Сегодняшняя проверка уже была, пропускаю")
@@ -179,7 +185,7 @@ def main():
         print("Отправлено в Slack")
     if mode == "normal":
         STATE_FILE.write_text(json.dumps({
-            "project_id": cfg["project_id"],
+            "project": project_tag(cfg["project_id"]),
             "checked_at": now.isoformat(timespec="seconds"),
             "day_usd": round(day_usd, 6),
         }, indent=2) + "\n", "utf-8")

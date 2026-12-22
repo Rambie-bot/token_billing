@@ -37,6 +37,7 @@ jobs:
       - name: Check daily spend
         env:
           OPENAI_ADMIN_KEY: ${{ secrets.OPENAI_ADMIN_KEY }}
+          OPENAI_PROJECT_ID: ${{ secrets.GERMANCLINIC_OPENAI_PROJ_KEY }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_SUPPORT_WEBHOOK }}
           MODE: ${{ github.event.inputs.mode || 'normal' }}
         run: python3 daily_spend_alert.py
@@ -53,7 +54,7 @@ jobs:
           fi
 
       - name: Notify on failure
-        if: failure()
+        if: failure() && github.event.inputs.mode != 'dry'
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_SUPPORT_WEBHOOK }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
